@@ -330,6 +330,72 @@ test("download: anota o que ficou pronto e o que já existia", async () => {
 test("formatArgs: áudio em MP3", () => {
     eq(D._formatArgs({ content: "audio", audioFormat: "mp3" }), ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "320K"]);
 });
+test("nome do arquivo: cada tipo e qualidade tem o seu", () => {
+    const base = { content: "both", quality: "best", compat: true, mode: "original", audioFormat: "best" };
+    const name = (over) => D.outputName(Object.assign({}, base, over));
+    const names = [{}, { content: "video" }, { compat: false }, { content: "audio" }, { content: "audio", audioFormat: "mp3" },
+        { content: "audio", audioFormat: "m4a" }].map(name);
+    eq(new Set(names).size, names.length, "nomes repetidos: " + names.join(" | "));
+    // a resolução vem do yt-dlp (a que foi mesmo baixada), não da opção escolhida
+    [{}, { content: "video" }, { mode: "reencode" }].forEach((o) => ok(/%\(height\|\)s/.test(name(o)), name(o)));
+    ok(!/height/.test(name({ content: "audio" })), "áudio não tem resolução");
+    eq(name({ mode: "reencode", compat: false }), name({}), "no Reencode o codec original não importa");
+});
+// ffmpeg de mentira: grava o arquivo de saída (o último argumento)
+async function withFakeFfmpeg(fn) {
+    const realSpawn = T.spawnTool, realFf = T.state.ffmpeg;
+    T.state.ffmpeg = { cmd: "ffmpeg", version: "7.1", dir: "" };
+    T.spawnTool = (cmd, args) => {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        fs.writeFileSync(args[args.length - 1], "sem audio");
+        setTimeout(() => child.emit("close", 0), 0);
+        return child;
+    };
+    try { await fn(); } finally { T.spawnTool = realSpawn; T.state.ffmpeg = realFf; }
+}
+test("Só vídeo: o arquivo que já existia nunca perde o áudio", () => withFakeFfmpeg(async () => {
+    const dir = path.join(TMP, "strip");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "v [1] [video].mp4"), copy = path.join(dir, "v [1] [video] (2).mp4");
+    fs.writeFileSync(file, "com audio");
+    eq(await D.stripAudio(file, () => {}, true).promise, copy);
+    eq([fs.readFileSync(file, "utf8"), fs.readFileSync(copy, "utf8")], ["com audio", "sem audio"]);
+    // recém-baixado: troca no lugar, como antes
+    eq(await D.stripAudio(file, () => {}, false).promise, file);
+    eq(fs.readFileSync(file, "utf8"), "sem audio");
+    eq(fs.readdirSync(dir).length, 2, "sem sobras");
+}));
+test("fila: avisa o que já existia, arquivo por arquivo, e importa o resultado", async () => {
+    const el = () => ({ dataset: {}, style: {}, q: {}, appendChild() {}, insertBefore() {}, setAttribute() {},
+        querySelector(s) { return (this.q[s] = this.q[s] || el()); } });
+    const dir = path.join(TMP, "fila"), old = path.join(dir, "Antigo.mp4"), fresh = path.join(dir, "Novo.mp4");
+    const kept = {};
+    let imported = null;
+    const q = {
+        require, Promise, setTimeout, HDL_CONFIG: ctx.HDL_CONFIG, HDLI18n: I, HDLLog: ctx.HDLLog, localStorage: fakeStorage,
+        document: { createElement: el, createElementNS: el },
+        HDLTools: { ensureDir() {} }, HDLToolsUI: { ensureEssential: () => Promise.resolve() },
+        HDLProject: { info: { path: "x" }, refresh: () => Promise.resolve(), helmetDir: () => dir },
+        HDLPreview: { parseUrls: () => ({ valid: ["https://x/y"], invalid: [] }), cachedInfo: () => null, reset() {} },
+        HDLBridge: { available: true, call: (n, a) => { imported = a[0].split(",").map(decodeURIComponent); return Promise.resolve({ imported: 2, result: true }); } },
+        HDLUi: { els: { queue: el(), urlInput: { value: "" } }, hasNode: true, setStatus() {}, appendLog() {}, fmtBytes: () => "",
+            readOptions: () => ({ content: "video", mode: "original", compat: true }) },
+        HDLDownloader: {
+            CODECS: {}, isInside: D.isInside, compatWarning: () => null,
+            download: () => ({ created: [], finished: [], existing: [old.toUpperCase()], printFile: "", readFinished: () => [], cancel() {},
+                promise: Promise.resolve({ files: [old, fresh], alreadyHad: true, partialError: null }) }),
+            probe: () => Promise.resolve({ width: 1280, height: 720, vcodec: "h264", acodec: "aac" }),
+            stripAudio: (f, log, keep) => { kept[path.basename(f)] = keep; return { cancel() {}, promise: Promise.resolve(keep ? f + "#2" : f) }; }
+        }
+    };
+    vm.createContext(q);
+    vm.runInContext(fs.readFileSync(path.join(JS, "queue.js"), "utf8"), q, { filename: "queue.js" });
+    q.HDLQueue.enqueue();
+    for (let i = 0; i < 100 && q.HDLQueue.isRunning(); i++) await new Promise((r) => setTimeout(r, 5));
+    eq(kept, { "Antigo.mp4": true, "Novo.mp4": false });
+    eq(imported, [old + "#2", fresh]);
+});
 test("parseTime: segundos e 00:01:30", () => {
     eq(D.parseTime("90"), 90);
     eq(D.parseTime("1:30"), 90);
@@ -347,6 +413,9 @@ test("friendlyError: sem internet, site não suportado, login", () => {
     eq(D.friendlyError("Unable to download webpage: HTTPSConnection(host='x', port=443): Failed to resolve 'x'"), net);
     eq(D.friendlyError("Failed to establish a new connection: [WinError 10061] Nenhuma conexão pôde ser feita"), net);
     eq(D.friendlyError("getaddrinfo ENOTFOUND github.com"), net);
+    eq(D.friendlyError("Unable to download webpage: <urlopen error [Errno -2] Name or service not known>"), net);
+    // arquivo ou pasta que não existe não é falta de internet
+    ["[Errno 2] No such file or directory: 'x'", "[Errno 3] No such process"].forEach((m) => eq(D.friendlyError(m), m));
     ok(/não é suportado/.test(D.friendlyError("Unsupported URL: https://example.com/")), "não suportado");
     ok(/Cookies do navegador/.test(D.friendlyError("Sign in to confirm you're not a bot")), "login");
     eq(D.friendlyError("Unable to download webpage: HTTP Error 404: Not Found"),

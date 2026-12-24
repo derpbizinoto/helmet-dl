@@ -212,6 +212,7 @@ Nenhum **Crítico** encontrado.
   (`título [id].mp4`), então o yt-dlp diz "já baixado" e reaproveita o arquivo antigo — **não
   sobrescreve**, mas também não baixa a nova qualidade. Mudar isso seria mudar comportamento.
   **Sugestão: manter** nesta limpeza e registrar como melhoria futura.
+  *(Resolvido depois da 1.2.0: o nome agora inclui resolução e tipo. Ver `CHANGELOG.md`.)*
 - **D5 — Versões das ferramentas.** Sugestão: continuar baixando sempre a mais nova (os sites
   mudam muito e o yt-dlp antigo para de funcionar), agora **com** conferência SHA-256.
 

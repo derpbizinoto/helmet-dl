@@ -226,6 +226,12 @@ var HDLQueue = (function () {
         });
     }
 
+    // Este arquivo já estava na pasta antes do download?
+    function wasThere(job, file) {
+        var target = nodePath.resolve(file).toLowerCase();
+        return ((job.dl && job.dl.existing) || []).some(function (f) { return nodePath.resolve(f).toLowerCase() === target; });
+    }
+
     // Reencode / remover áudio, conforme as opções. Retorna os arquivos finais.
     // alreadyHad: o arquivo já existia antes deste download (pode estar em uso no projeto),
     // então nunca é apagado depois do reencode.
@@ -256,16 +262,16 @@ var HDLQueue = (function () {
                         });
                     }
 
-                    var after = Promise.resolve(info);
+                    var after = Promise.resolve(info), final = file;
                     if (o.content === "video" && info && info.acodec) {
                         setJob(job, { text: tr("Removendo o áudio{0}…", tag), percent: null, nums: "" });
-                        job.handle = HDLDownloader.stripAudio(file, U.appendLog);
-                        after = job.handle.promise.then(function () { info.acodec = null; return info; });
+                        job.handle = HDLDownloader.stripAudio(file, U.appendLog, wasThere(job, file));
+                        after = job.handle.promise.then(function (out) { final = out; info.acodec = null; return info; });
                     }
                     return after.then(function (inf) {
                         var w = HDLDownloader.compatWarning(inf);
                         if (w) { job.warn = w; U.appendLog(tr("Aviso: {0}", w)); }
-                        finals.push(file);
+                        finals.push(final);
                     });
                 });
             });

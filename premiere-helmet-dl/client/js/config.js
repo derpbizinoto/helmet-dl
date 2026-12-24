@@ -31,7 +31,7 @@ var HDL_CONFIG = (function () {
     return {
         // Deve ser igual à versão do manifest.xml e a HDL_HOST_VERSION em host/index.jsx
         // (o empacotar.ps1 confere).
-        CLIENT_VERSION: "1.2.0",
+        CLIENT_VERSION: "1.2.1",
 
         // Liga mensagens técnicas no console do painel (DevTools). Deixe false.
         DEBUG: false,
@@ -53,7 +53,8 @@ var HDL_CONFIG = (function () {
         CLEANUP_DELAY_MS: 1500,       // espera o processo soltar os arquivos antes de limpar
 
         // --- yt-dlp -------------------------------------------------------------------
-        // Nome do arquivo: título (até 120 bytes) + [id do vídeo].
+        // Nome do arquivo: título (até 120 bytes) + [id do vídeo]. O downloader.js acrescenta
+        // resolução e tipo, para um download nunca cair em cima de outro (ver outputName).
         NAME_TEMPLATE: "%(title).120B [%(id)s]",
         CONCURRENT_FRAGMENTS: "4",
 

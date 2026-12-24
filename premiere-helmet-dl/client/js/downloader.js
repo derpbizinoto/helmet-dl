@@ -319,6 +319,20 @@ var HDLDownloader = (function () {
         return a;
     }
 
+    // Nome do arquivo (modelo do yt-dlp, sem extensão). Cada combinação de resolução e tipo tem
+    // o seu: com nomes iguais, o yt-dlp reaproveita o arquivo antigo e ainda o altera ("Só
+    // vídeo" tiraria o áudio dele; "Só áudio" o apagaria depois de converter).
+    //   Título [id] 1920x1080.mp4 · Título [id] 1920x1080 [video].mp4 · Título [id] [audio mp3].mp3
+    function outputName(o) {
+        var name = HDL_CONFIG.NAME_TEMPLATE;
+        if (o.content === "audio") return name + (o.audioFormat === "best" ? " [audio]" : " [audio " + o.audioFormat + "]");
+        name += "%(height& |)s%(width&{}x|)s%(height|)s"; // sem resolução conhecida, não acrescenta nada
+        if (o.content === "video") name += " [video]";
+        // sem "compatível", o codec pode ser outro na mesma resolução (no Reencode tanto faz)
+        if (!o.compat && o.mode !== "reencode") name += " [orig]";
+        return name;
+    }
+
     // opts: opções do painel. outDir: pasta de destino.
     // cb.onProgress({ phase, percent, text, nums }), cb.onLog(line)
     // Retorna { promise -> [arquivos finais], cancel() }.
@@ -328,7 +342,7 @@ var HDLDownloader = (function () {
 
         var printFile = path.join(os.tmpdir(), "helmet-dl-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".txt");
 
-        var nameTpl = HDL_CONFIG.NAME_TEMPLATE;
+        var nameTpl = outputName(opts);
         var args = y.base.concat(baseArgs(opts), [
             "--newline", "--no-mtime", "--concurrent-fragments", HDL_CONFIG.CONCURRENT_FRAGMENTS,
             "--progress-template", "download:HDLP|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s",
@@ -572,14 +586,21 @@ var HDLDownloader = (function () {
     }
 
     // "Só vídeo": tira a trilha de áudio sem reencodar (para quando o site só
-    // oferece arquivo com áudio embutido, como TikTok).
-    function stripAudio(input, onLog) {
+    // oferece arquivo com áudio embutido, como TikTok). Resolve com o caminho do resultado.
+    // keepInput: o arquivo já existia antes (pode estar em uso no projeto); ele não é tocado
+    // e o resultado vai para "<nome> (2).ext".
+    function stripAudio(input, onLog, keepInput) {
         var ext = path.extname(input);
         var tmp = uniquePath(input.slice(0, -ext.length) + ".noaudio" + ext);
         var job = runFfmpeg(["-i", input, "-map", "0:v:0", "-c", "copy", tmp], 0, function () {}, onLog);
         return {
             cancel: job.cancel,
             promise: job.promise.then(function () {
+                if (keepInput) {
+                    var out = uniquePath(input);
+                    fs.renameSync(tmp, out);
+                    return out;
+                }
                 fs.unlinkSync(input);
                 fs.renameSync(tmp, input);
                 return input;
@@ -610,6 +631,7 @@ var HDLDownloader = (function () {
         stripAudio: stripAudio,
         compatWarning: compatWarning,
         friendlyError: friendlyError,
+        outputName: outputName,
         isInside: isInside,
         safeName: safeName,
         uniquePath: uniquePath,

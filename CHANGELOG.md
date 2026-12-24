@@ -1,5 +1,10 @@
 # Changelog — Helmet DL
 
+## 1.2.1 — downloads repetidos
+
+- **Baixar o mesmo link de novo com outra opção não mexe mais no arquivo que já existia.** Antes, "Só vídeo" tirava o áudio dele, "Só áudio" podia apagar o vídeo, e outra qualidade era ignorada. Agora cada combinação tem seu nome: `Título [id] 1920x1080.mp4`, `Título [id] 1920x1080 [video].mp4`, `Título [id] [audio mp3].mp3`. Arquivos baixados por versões anteriores ficam como estão; baixar de novo cria um arquivo novo.
+- "Arquivo ou pasta não encontrado" (`Errno 2`) não aparece mais como "Sem conexão com a internet".
+
 ## 1.2.0 — inglês
 
 - O painel agora tem inglês e português. **Inglês é o idioma padrão**; para trocar, use **Opções › Language / Idioma**. A troca vale na hora (sem fechar o painel) e fica salva.
