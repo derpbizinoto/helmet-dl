@@ -366,35 +366,90 @@ test("Só vídeo: o arquivo que já existia nunca perde o áudio", () => withFak
     eq(fs.readFileSync(file, "utf8"), "sem audio");
     eq(fs.readdirSync(dir).length, 2, "sem sobras");
 }));
-test("fila: avisa o que já existia, arquivo por arquivo, e importa o resultado", async () => {
+// Fila com tudo em volta de mentira. over: { opts, files, existing, essential, dl (HDLDownloader) }
+function fakeQueue(over) {
     const el = () => ({ dataset: {}, style: {}, q: {}, appendChild() {}, insertBefore() {}, setAttribute() {},
         querySelector(s) { return (this.q[s] = this.q[s] || el()); } });
-    const dir = path.join(TMP, "fila"), old = path.join(dir, "Antigo.mp4"), fresh = path.join(dir, "Novo.mp4");
-    const kept = {};
-    let imported = null;
+    const out = { imported: null, items: [], downloads: 0 };
+    const queueEl = el();
+    queueEl.insertBefore = (li) => { out.items.push(li); };
     const q = {
-        require, Promise, setTimeout, HDL_CONFIG: ctx.HDL_CONFIG, HDLI18n: I, HDLLog: ctx.HDLLog, localStorage: fakeStorage,
+        require, Promise, Date, setTimeout, HDL_CONFIG: ctx.HDL_CONFIG, HDLI18n: I, HDLLog: ctx.HDLLog, localStorage: fakeStorage,
         document: { createElement: el, createElementNS: el },
-        HDLTools: { ensureDir() {} }, HDLToolsUI: { ensureEssential: () => Promise.resolve() },
-        HDLProject: { info: { path: "x" }, refresh: () => Promise.resolve(), helmetDir: () => dir },
+        HDLTools: { ensureDir() {} }, HDLToolsUI: { ensureEssential: over.essential || (() => Promise.resolve()) },
+        HDLProject: { info: { path: "x" }, refresh: () => Promise.resolve(), helmetDir: () => over.dir },
         HDLPreview: { parseUrls: () => ({ valid: ["https://x/y"], invalid: [] }), cachedInfo: () => null, reset() {} },
-        HDLBridge: { available: true, call: (n, a) => { imported = a[0].split(",").map(decodeURIComponent); return Promise.resolve({ imported: 2, result: true }); } },
-        HDLUi: { els: { queue: el(), urlInput: { value: "" } }, hasNode: true, setStatus() {}, appendLog() {}, fmtBytes: () => "",
-            readOptions: () => ({ content: "video", mode: "original", compat: true }) },
-        HDLDownloader: {
-            CODECS: {}, isInside: D.isInside, compatWarning: () => null,
-            download: () => ({ created: [], finished: [], existing: [old.toUpperCase()], printFile: "", readFinished: () => [], cancel() {},
-                promise: Promise.resolve({ files: [old, fresh], alreadyHad: true, partialError: null }) }),
-            probe: () => Promise.resolve({ width: 1280, height: 720, vcodec: "h264", acodec: "aac" }),
-            stripAudio: (f, log, keep) => { kept[path.basename(f)] = keep; return { cancel() {}, promise: Promise.resolve(keep ? f + "#2" : f) }; }
-        }
+        HDLBridge: { available: true, call: (n, a) => { out.imported = a[0].split(",").map(decodeURIComponent); return Promise.resolve({ imported: 2, result: true }); } },
+        HDLUi: { els: { queue: queueEl, urlInput: { value: "" } }, hasNode: true, setStatus() {}, appendLog() {}, fmtBytes: () => "", readOptions: () => over.opts },
+        HDLDownloader: Object.assign({
+            CODECS: D.CODECS, isInside: D.isInside, canceledError: D.canceledError, reencodeOutput: D.reencodeOutput, compatWarning: () => null,
+            download: () => { out.downloads++; return { created: [], finished: [], existing: over.existing || [], printFile: "", readFinished: () => [], cancel() {},
+                promise: Promise.resolve({ files: over.files, partialError: null }) }; },
+            probe: () => Promise.resolve({ width: 1280, height: 720, vcodec: "h264", acodec: "aac" })
+        }, over.dl)
     };
     vm.createContext(q);
     vm.runInContext(fs.readFileSync(path.join(JS, "queue.js"), "utf8"), q, { filename: "queue.js" });
-    q.HDLQueue.enqueue();
-    for (let i = 0; i < 100 && q.HDLQueue.isRunning(); i++) await new Promise((r) => setTimeout(r, 5));
+    out.Q = q.HDLQueue;
+    out.text = (i) => out.items[i].q[".q-state"].textContent;
+    out.cancel = (i) => out.Q.onListClick({ target: { closest: () => ({ dataset: { action: "cancel" }, closest: () => out.items[i] }) } });
+    out.idle = async () => { for (let i = 0; i < 100 && out.Q.isRunning(); i++) await new Promise((r) => setTimeout(r, 5)); ok(!out.Q.isRunning(), "a fila não terminou"); };
+    return out;
+}
+
+test("fila: avisa o que já existia, arquivo por arquivo, e importa o resultado", async () => {
+    const dir = path.join(TMP, "fila"), old = path.join(dir, "Antigo.mp4"), fresh = path.join(dir, "Novo.mp4");
+    const kept = {};
+    const f = fakeQueue({ dir, opts: { content: "video", mode: "original", compat: true }, files: [old, fresh], existing: [old.toUpperCase()], dl: {
+        stripAudio: (x, log, keep) => { kept[path.basename(x)] = keep; return { cancel() {}, promise: Promise.resolve(keep ? x + "#2" : x) }; }
+    } });
+    f.Q.enqueue();
+    await f.idle();
     eq(kept, { "Antigo.mp4": true, "Novo.mp4": false });
-    eq(imported, [old + "#2", fresh]);
+    eq(f.imported, [old + "#2", fresh]);
+});
+test("fila: playlist em Reencode apaga o intermediário novo e deixa o que já existia", async () => {
+    const dir = path.join(TMP, "fila reencode");
+    fs.mkdirSync(dir, { recursive: true });
+    const files = ["Antigo.mkv", "Novo.mkv", "Convertido.mkv"].map((n) => path.join(dir, n));
+    files.forEach((x) => fs.writeFileSync(x, "x"));
+    const f = fakeQueue({ dir, opts: { content: "both", mode: "reencode", codec: "h264", encoder: "cpu" }, files,
+        existing: [files[0], path.join(dir, "Convertido.webm"), path.join(dir, "Novo.f137.mp4")],
+        dl: { reencode: (x, out) => { fs.writeFileSync(out, "y"); return { cancel() {}, promise: Promise.resolve() }; } } });
+    f.Q.enqueue();
+    await f.idle();
+    eq(files.map((x) => fs.existsSync(x)), [true, false, true]);
+    ok(f.imported.length === 3 && f.imported.every((x) => fs.existsSync(x) && files.indexOf(x) < 0), "importa os reencodados");
+});
+test("fila: cancelar durante a instalação das ferramentas para na hora", async () => {
+    let say = null, calls = 0;
+    const f = fakeQueue({ dir: path.join(TMP, "fila c1"), opts: { content: "audio" }, files: [path.join(TMP, "a.mp3")],
+        essential: (onText) => { say = say || onText; return ++calls === 1 ? new Promise(() => {}) : Promise.resolve(); } });
+    f.Q.enqueue();
+    await new Promise((r) => setTimeout(r, 5));
+    say("Instalando FFmpeg");
+    eq(f.text(0), "Instalando FFmpeg");
+    f.cancel(0);
+    await f.idle();
+    say("Instalando FFmpeg 90%"); // a instalação continua, mas não mexe mais neste item
+    eq([f.text(0), f.downloads], ["Cancelado", 0]);
+    f.Q.enqueue(); // a fila continua funcionando
+    await f.idle();
+    eq(f.downloads, 1);
+});
+test("fila: cancelar logo antes do reencode não começa o encode", async () => {
+    for (const step of ["probe", "detectGpu"]) {
+        let encodes = 0;
+        const dir = path.join(TMP, "fila c2 " + step), dl = {
+            detectGpu: () => Promise.resolve({}), gpuVideoArgs: () => [],
+            reencode: () => { encodes++; return { cancel() {}, promise: Promise.resolve() }; }
+        };
+        const g = fakeQueue({ dir, opts: { content: "both", mode: "both", codec: "h264", encoder: "gpu" }, files: [path.join(dir, "a.mkv")],
+            dl: Object.assign({}, dl, { [step]: () => { g.cancel(0); return Promise.resolve({ width: 1, height: 1 }); } }) });
+        g.Q.enqueue();
+        await g.idle();
+        eq([g.text(0), encodes], ["Cancelado", 0], step);
+    }
 });
 test("parseTime: segundos e 00:01:30", () => {
     eq(D.parseTime("90"), 90);
@@ -428,7 +483,7 @@ test("Ferramentas: atualizar sem internet mostra o aviso na linha do yt-dlp", as
         btnDeno: node(), toolsSummary: node(), logDetails: { open: false } };
     let status = null;
     const fakeTools = {
-        isWin: true, isNetworkError: T.isNetworkError, NETWORK_MESSAGE: T.NETWORK_MESSAGE,
+        whenDetected: () => Promise.resolve(), isWin: true, isNetworkError: T.isNetworkError, NETWORK_MESSAGE: T.NETWORK_MESSAGE,
         state: { ytdlp: { version: "2025.10.22", source: "managed" }, ffmpeg: { version: "7.1", source: "managed" }, deno: null },
         updateYtdlp: () => Promise.reject(new Error("getaddrinfo ENOTFOUND github.com / Não foi possível baixar (O nome remoto n�o p�de ser resolvido)"))
     };
@@ -442,6 +497,60 @@ test("Ferramentas: atualizar sem internet mostra o aviso na linha do yt-dlp", as
     eq(els.ytdlpInfo.textContent, "Sem conexão com a internet — a versão 2025.10.22 continua");
     ok(/Sem conexão/.test(status[0]) && status[1] === "error", JSON.stringify(status));
     ok(!els.btnYtdlp.disabled, "botão liberado de novo");
+});
+
+// Card Ferramentas com ferramentas de mentira. over: o que muda no HDLTools.
+function toolsPanel(over) {
+    const node = () => ({ textContent: "", style: {}, closest: () => ({}) });
+    const els = { autoUpdateCheckbox: { checked: true } };
+    ["ytdlpInfo", "ffmpegInfo", "denoInfo", "btnYtdlp", "btnFfmpeg", "btnDeno", "toolsSummary"].forEach((k) => { els[k] = node(); });
+    const installed = [];
+    const tools = { isWin: true, isNetworkError: () => false, state: { ytdlp: null, ffmpeg: null, deno: null }, whenDetected: () => Promise.resolve() };
+    [["installYtdlp", "ytdlp"], ["updateYtdlp", "ytdlp"], ["installFfmpeg", "ffmpeg"], ["installDeno", "deno"]].forEach(([fn, k]) => {
+        tools[fn] = async () => { installed.push(fn); return (tools.state[k] = { version: "1", source: "managed" }); };
+    });
+    Object.assign(tools, over);
+    const c = { HDL_CONFIG: ctx.HDL_CONFIG, HDLI18n: I, HDLLog: ctx.HDLLog, HDLTools: tools, HDLQueue: { isRunning: () => false }, HDLDownloader: D,
+        HDLUi: { els, hasNode: true, appendLog() {}, updateEncoderHint() {}, fmtBytes: () => "", setStatus() {} }, Promise, Date, localStorage: fakeStorage };
+    vm.createContext(c);
+    vm.runInContext(fs.readFileSync(path.join(JS, "tools-ui.js"), "utf8"), c, { filename: "tools-ui.js" });
+    return { ui: c.HDLToolsUI, tools, installed };
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("Ferramentas: Download logo ao abrir espera a detecção em vez de reinstalar", async () => {
+    const p = toolsPanel();
+    const found = { version: "2026.01.01", source: "managed" };
+    p.tools.whenDetected = () => pause(20).then(() => { Object.assign(p.tools.state, { ytdlp: found, ffmpeg: found, deno: found }); });
+    await p.ui.ensureEssential();
+    eq(p.installed, []);
+    const none = toolsPanel(); // na primeira vez, instala tudo
+    await none.ui.ensureEssential();
+    eq(none.installed, ["installYtdlp", "installFfmpeg", "installDeno"]);
+});
+test("Ferramentas: cancelar durante a instalação não começa a próxima", async () => {
+    const p = toolsPanel();
+    let canceled = false;
+    const real = p.tools.installYtdlp;
+    p.tools.installYtdlp = () => { canceled = true; return real(); };
+    let err = null;
+    await p.ui.ensureEssential(null, () => canceled).catch((e) => { err = e; });
+    ok(err && err.canceled, "deveria terminar como cancelado");
+    eq(p.installed, ["installYtdlp"]);
+});
+test("Ferramentas: sem internet, a checagem diária não conta como feita", async () => {
+    const key = ctx.HDL_CONFIG.UPDATE_KEY;
+    delete store[key];
+    const p = toolsPanel({ latestYtdlpVersion: () => Promise.resolve(null) });
+    p.tools.state.ytdlp = { version: "2026.01.01", source: "managed" };
+    p.ui.maybeAutoUpdate();
+    await pause(10);
+    ok(!store[key], "gravou a data sem ter conseguido checar");
+    p.tools.latestYtdlpVersion = () => Promise.resolve("2026.01.01");
+    p.ui.maybeAutoUpdate();
+    await pause(10);
+    ok(store[key], "deveria gravar a data");
+    delete store[key];
 });
 
 // ---------------------------------------------------------------------------------

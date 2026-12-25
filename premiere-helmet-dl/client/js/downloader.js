@@ -374,7 +374,6 @@ var HDLDownloader = (function () {
         var errLines = [];
         var part = 0;
         var item = null; // "2 de 5" em playlists
-        var alreadyHad = false;
         var created = []; // arquivos que o yt-dlp começou a baixar (para limpar se der erro/cancelar)
         var finished = []; // arquivos que ficaram prontos (ex.: vídeos já concluídos de uma playlist)
         var existing = []; // arquivos que já estavam na pasta antes ("has already been downloaded")
@@ -421,7 +420,6 @@ var HDLDownloader = (function () {
             }
             else if ((m = line.match(/^\[download\] Downloading item (\d+) of (\d+)/))) { item = tr("{0} de {1}", m[1], m[2]); part = 0; }
             else if (/has already been downloaded/.test(line)) {
-                alreadyHad = true;
                 var had = line.match(/^\[download\]\s+(.+?)\s+has already been downloaded/);
                 if (had) existing.push(had[1]);
                 phase(tr("Já estava baixado"), 1);
@@ -460,7 +458,7 @@ var HDLDownloader = (function () {
                     reject(new Error(tr("O yt-dlp terminou, mas não informou o arquivo baixado.")));
                     return;
                 }
-                resolve({ files: files, alreadyHad: alreadyHad, partialError: code !== 0 ? cleanError(errLines.join("\n")) : null });
+                resolve({ files: files, partialError: code !== 0 ? cleanError(errLines.join("\n")) : null });
             });
         });
 

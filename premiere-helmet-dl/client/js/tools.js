@@ -558,9 +558,16 @@ var HDLTools = (function () {
         });
     }
 
+    var detection = null;
+
     function detectAll() {
-        return Promise.all([detectYtdlp(), detectFfmpeg(), detectDeno()]).then(function () { return state; });
+        detection = Promise.all([detectYtdlp(), detectFfmpeg(), detectDeno()]).then(function () { return state; });
+        return detection;
     }
+
+    // Espera a detecção da abertura do painel: antes dela, "não detectado" não quer dizer
+    // "não instalado", e instalar baixaria tudo de novo.
+    function whenDetected() { return detection || detectAll(); }
 
     // --- instalação ------------------------------------------------------------
 
@@ -645,6 +652,7 @@ var HDLTools = (function () {
         binDir: binDir,
         state: state,
         detectAll: detectAll,
+        whenDetected: whenDetected,
         installYtdlp: installYtdlp,
         installFfmpeg: installFfmpeg,
         installDeno: installDeno,

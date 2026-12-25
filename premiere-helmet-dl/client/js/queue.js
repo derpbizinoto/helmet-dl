@@ -103,8 +103,17 @@ var HDLQueue = (function () {
         if (job.cancelRequested) throw HDLDownloader.canceledError();
     }
 
+    // Espera `promise`, mas o Cancelar solta o item na hora (o que estava rodando continua).
+    function cancelable(job, promise) {
+        return new Promise(function (resolve, reject) {
+            job.handle = { cancel: function () { reject(HDLDownloader.canceledError()); } };
+            promise.then(resolve, reject);
+        }).then(function (r) { job.handle = null; return r; });
+    }
+
     function runJob(job) {
         var o = job.opts;
+        var released = false; // cancelado durante a instalação: os avisos dela não são mais deste item
         var outDir = "";
         var startedAt = Date.now();
         job.startedAt = startedAt;
@@ -123,11 +132,14 @@ var HDLQueue = (function () {
 
         return Promise.resolve().then(function () {
             setJob(job, { state: "running", text: tr("Preparando…"), percent: null, nums: "" });
-            return HDLToolsUI.ensureEssential(function (t) { progress(t, null); });
+            return cancelable(job, HDLToolsUI.ensureEssential(
+                function (t) { if (!released) progress(t, null); },
+                function () { return released; }));
         }).then(function () {
             checkCanceled(job);
             return HDLProject.refresh();
         }).then(function () {
+            checkCanceled(job);
             if (!HDLProject.info.path) {
                 throw new Error(tr("Salve o projeto do Premiere antes de baixar — a pasta \"{0}\" é criada ao lado do arquivo .prproj.", C.FOLDER_NAME));
             }
@@ -148,11 +160,13 @@ var HDLQueue = (function () {
             job.downloaded = res.files.slice();
             // No Reencode o original é apagado quando dá certo; se o reencode for cancelado
             // ou falhar, ele também é apagado (a não ser que já existisse antes deste download).
-            if (o.content !== "audio" && o.mode === "reencode" && !res.alreadyHad) job.intermediates = res.files.slice();
+            if (o.content !== "audio" && o.mode === "reencode") {
+                job.intermediates = res.files.filter(function (f) { return !wasThere(job, f); });
+            }
             savePending(job);
             if (res.partialError) U.appendLog(tr("Aviso: {0}", res.partialError));
             if (res.files.length && job.title === job.url) job.title = nodePath.basename(res.files[0]);
-            return postProcess(job, res.files, res.alreadyHad);
+            return postProcess(job, res.files);
         }).then(function (finals) {
             checkCanceled(job);
             job.files = finals;
@@ -178,6 +192,7 @@ var HDLQueue = (function () {
             clearPending(job);
         }).catch(function (e) {
             job.handle = null;
+            released = true;
             // cancelado ou com erro: apaga as sobras, inclusive vídeos de playlist que já
             // tinham terminado (o que já estava na pasta antes, e o que o yt-dlp entregou
             // quando o download inteiro deu certo, ficam)
@@ -205,6 +220,7 @@ var HDLQueue = (function () {
             ? HDLDownloader.detectGpu().then(function (g) { return HDLDownloader.gpuVideoArgs(g, o.codec) ? g : null; })
             : Promise.resolve(null);
         var encodeWith = function (gpu) {
+            checkCanceled(job); // cancelado enquanto a GPU era testada
             setJob(job, { text: tr("Reencodando para {0}…", codecLabel + (gpu ? " (GPU)" : " (CPU)") + tag), percent: 0, nums: "" });
             job.handle = HDLDownloader.reencode(file, out, o.codec, o.content === "video", info, function (f) {
                 setJob(job, { percent: f, nums: Math.floor(f * 100) + "%" });
@@ -226,16 +242,18 @@ var HDLQueue = (function () {
         });
     }
 
-    // Este arquivo já estava na pasta antes do download?
+    // Este arquivo já estava na pasta antes do download? (Sem comparar a extensão: o yt-dlp
+    // pode ter achado o .webm e entregado o .mkv.)
     function wasThere(job, file) {
-        var target = nodePath.resolve(file).toLowerCase();
-        return ((job.dl && job.dl.existing) || []).some(function (f) { return nodePath.resolve(f).toLowerCase() === target; });
+        function key(f) { return nodePath.resolve(f).slice(0, -nodePath.extname(f).length || undefined).toLowerCase(); }
+        var target = key(file);
+        return ((job.dl && job.dl.existing) || []).some(function (f) { return key(f) === target; });
     }
 
     // Reencode / remover áudio, conforme as opções. Retorna os arquivos finais.
-    // alreadyHad: o arquivo já existia antes deste download (pode estar em uso no projeto),
-    // então nunca é apagado depois do reencode.
-    function postProcess(job, files, alreadyHad) {
+    // Um arquivo que já existia antes deste download (pode estar em uso no projeto) nunca é
+    // apagado depois do reencode; numa playlist, isso vale vídeo por vídeo.
+    function postProcess(job, files) {
         var o = job.opts;
         var finals = [];
         var wantsReencode = o.content !== "audio" && (o.mode === "reencode" || o.mode === "both");
@@ -247,12 +265,13 @@ var HDLQueue = (function () {
                 if (o.content === "audio") { finals.push(file); return; }
 
                 return HDLDownloader.probe(file).then(function (info) {
+                    checkCanceled(job);
                     if (info && info.height) job.resLabel = Math.min(info.width || info.height, info.height) + "p";
 
                     if (wantsReencode) {
                         return reencodeFile(job, file, info, tag).then(function (out) {
                             if (o.mode === "reencode") {
-                                if (!alreadyHad) {
+                                if (!wasThere(job, file)) {
                                     try { nodeFs.unlinkSync(file); } catch (e) { U.appendLog(tr("Não apaguei o original: {0}", e.message)); }
                                 }
                                 finals.push(out);

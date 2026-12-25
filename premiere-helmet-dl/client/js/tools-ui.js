@@ -66,9 +66,9 @@ var HDLToolsUI = (function () {
 
     // name: "ytdlp" | "ffmpeg" | "deno". onText: callback opcional para mostrar o andamento num item da fila.
     function install(name, onText) {
-        var fn = name === "ytdlp" ? (HDLTools.state.ytdlp ? HDLTools.updateYtdlp : HDLTools.installYtdlp)
-            : name === "ffmpeg" ? HDLTools.installFfmpeg : HDLTools.installDeno;
         var run = function () {
+            var fn = name === "ytdlp" ? (HDLTools.state.ytdlp ? HDLTools.updateYtdlp : HDLTools.installYtdlp)
+                : name === "ffmpeg" ? HDLTools.installFfmpeg : HDLTools.installDeno;
             delete notes[name];
             U.appendLog(tr("Instalando {0}…", label(name)));
             render(name, tr("Baixando…"));
@@ -91,25 +91,31 @@ var HDLToolsUI = (function () {
                 throw e;
             });
         };
-        var p = (busy || Promise.resolve()).then(run, run);
+        var p = (busy || HDLTools.whenDetected()).then(run, run);
         busy = p;
         var clear = function () { if (busy === p) busy = null; render(); U.updateEncoderHint(); };
         p.then(clear, clear);
         return p;
     }
 
-    // Instala o que faltar antes do primeiro download.
-    function ensureEssential(onText) {
+    // Instala o que faltar antes do primeiro download. isCanceled: se o download for cancelado,
+    // a instalação em andamento termina (os próximos vão precisar dela), mas nenhuma outra começa.
+    function ensureEssential(onText, isCanceled) {
         var st = HDLTools.state;
-        var chain = busy ? busy.then(function () {}, function () {}) : Promise.resolve();
-        return chain.then(function () {
+        var go = function () { if (isCanceled && isCanceled()) throw HDLDownloader.canceledError(); };
+        return HDLTools.whenDetected().then(function () {
+            return busy ? busy.then(function () {}, function () {}) : null;
+        }).then(function () {
+            go();
             if (!st.ytdlp) return install("ytdlp", onText);
         }).then(function () {
+            go();
             if (!st.ffmpeg) {
                 if (!HDLTools.isWin) throw new Error(tr("FFmpeg não encontrado. No macOS, instale com: brew install ffmpeg"));
                 return install("ffmpeg", onText);
             }
         }).then(function () {
+            go();
             if (!st.deno) {
                 return install("deno", onText).catch(function (e) {
                     U.appendLog(tr("Deno não instalado ({0}). O YouTube pode ficar limitado.", e.message));
@@ -128,9 +134,10 @@ var HDLToolsUI = (function () {
         try { last = parseInt(localStorage.getItem(C.UPDATE_KEY) || "0", 10); } catch (e) { last = 0; }
         if (Date.now() - last < C.AUTO_UPDATE_INTERVAL_MS) return;
         HDLTools.latestYtdlpVersion().then(function (latest) {
+            if (!latest) return; // sem internet: tenta de novo na próxima abertura
             try { localStorage.setItem(C.UPDATE_KEY, String(Date.now())); }
             catch (e) { HDLLog.debug("não consegui gravar a data da verificação", e.message); }
-            if (!latest || !st.ytdlp || latest === st.ytdlp.version) return;
+            if (!st.ytdlp || latest === st.ytdlp.version) return;
             if (HDLQueue.isRunning()) return; // não troca o .exe no meio de um download
             U.appendLog(tr("Nova versão do yt-dlp: {0} (atual {1})", latest, st.ytdlp.version));
             install("ytdlp").catch(function () { /* já registrado no log */ });

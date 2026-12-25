@@ -1,5 +1,12 @@
 # Changelog — Helmet DL
 
+## 1.2.2 — cancelar e instalar
+
+- **Cancelar responde na hora** durante a instalação das ferramentas (a ferramenta que já estava baixando termina, para os próximos downloads) e logo antes do reencode, que não chega a começar.
+- Clicar em Download logo ao abrir o painel não reinstala mais as ferramentas: ele espera a verificação terminar.
+- Playlist no modo Reencode: se um dos vídeos já estava na pasta, os arquivos intermediários dos outros não ficam mais para trás.
+- Sem internet, a checagem diária do yt-dlp não conta como feita: tenta de novo na próxima vez que o painel abrir.
+
 ## 1.2.1 — downloads repetidos
 
 - **Baixar o mesmo link de novo com outra opção não mexe mais no arquivo que já existia.** Antes, "Só vídeo" tirava o áudio dele, "Só áudio" podia apagar o vídeo, e outra qualidade era ignorada. Agora cada combinação tem seu nome: `Título [id] 1920x1080.mp4`, `Título [id] 1920x1080 [video].mp4`, `Título [id] [audio mp3].mp3`. Arquivos baixados por versões anteriores ficam como estão; baixar de novo cria um arquivo novo.
